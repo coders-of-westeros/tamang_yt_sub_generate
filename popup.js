@@ -40,18 +40,18 @@ function truncate(text = "", maxLen = 130) {
   return text.slice(0, maxLen - 1) + "…";
 }
 
-async function loadStats() {
-  try {
-    const stats = await getStats();
-    const count = Number(stats?.captionCount || 0);
-    const videos = Number(stats?.videoCount || 0);
-    captionCountEl.textContent = String(count);
-    videoCountEl.textContent = String(videos);
-  } catch (_err) {
-    captionCountEl.textContent = "0";
-    videoCountEl.textContent = "0";
-  }
-}
+// async function loadStats() {
+//   try {
+//     // const stats = await getStats();
+//     const count = Number(stats?.captionCount || 0);
+//     const videos = Number(stats?.videoCount || 0);
+//     captionCountEl.textContent = String(count);
+//     videoCountEl.textContent = String(videos);
+//   } catch (_err) {
+//     captionCountEl.textContent = "0";
+//     videoCountEl.textContent = "0";
+//   }
+// }
 
 function renderResults(grouped = []) {
   if (!grouped.length) {
@@ -147,6 +147,6 @@ saveBtn.addEventListener("click", () => {
     setTimeout(() => (saveBtn.textContent = "Apply Settings"), 1500);
 
     // Refresh stats in case settings changes affect capture behavior.
-    loadStats();
+    // loadStats();
   });
 });

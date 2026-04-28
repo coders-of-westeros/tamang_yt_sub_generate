@@ -7,7 +7,7 @@ console.log("[TMT] content script loaded");
 
 // ─── Configuration ────────────────────────────────────────────────────────────
 const TMT_API_URL = "https://tmt.ilprl.ku.edu.np/lang-translate";
-const TMT_API_KEY = "team_83d04ec49acc0584";
+// const TMT_API_KEY = env.TMT_API_KEY;
 
 // ─── State ────────────────────────────────────────────────────────────────────
 let isEnabled = true;
@@ -19,6 +19,19 @@ let debounceTimer = null;
 let overlayEl = null;
 let captionObserver = null;
 let lastCaptionStartTime = null;
+let translationQueueTimer = null;
+let pendingTranslation = null;
+let translationInFlight = false;
+let translationRequestCounter = 0;
+let latestQueuedRequestId = 0;
+let rateLimitTokens = 3;
+let rateLimitLastRefillAt = Date.now();
+let rateLimitBackoffUntil = 0;
+let rateLimitBackoffDelay = 2000;
+
+const RATE_LIMIT_MAX_TOKENS = 3;
+const RATE_LIMIT_REFILL_MS = 1500;
+const RATE_LIMIT_MAX_BACKOFF_MS = 30000;
 
 // ─── Load settings from storage ───────────────────────────────────────────────
 chrome.storage.sync.get(["isEnabled", "srcLang", "tgtLang"], (data) => {
@@ -36,6 +49,7 @@ chrome.runtime.onMessage.addListener((msg) => {
     if (!isEnabled) hideOverlay();
     translationCache.clear();
     lastCaptionText = "";
+    resetTranslationThrottleState();
   }
 });
 
@@ -63,6 +77,93 @@ function formatTime(seconds) {
   return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
+function resetTranslationThrottleState() {
+  if (translationQueueTimer) clearTimeout(translationQueueTimer);
+  translationQueueTimer = null;
+  pendingTranslation = null;
+  translationInFlight = false;
+  translationRequestCounter = 0;
+  latestQueuedRequestId = 0;
+  rateLimitTokens = RATE_LIMIT_MAX_TOKENS;
+  rateLimitLastRefillAt = Date.now();
+  rateLimitBackoffUntil = 0;
+  rateLimitBackoffDelay = 2000;
+}
+
+function refillRateLimitTokens() {
+  const now = Date.now();
+  const elapsed = now - rateLimitLastRefillAt;
+  if (elapsed < RATE_LIMIT_REFILL_MS) return;
+
+  const tokensToAdd = Math.floor(elapsed / RATE_LIMIT_REFILL_MS);
+  if (tokensToAdd <= 0) return;
+
+  rateLimitTokens = Math.min(RATE_LIMIT_MAX_TOKENS, rateLimitTokens + tokensToAdd);
+  rateLimitLastRefillAt += tokensToAdd * RATE_LIMIT_REFILL_MS;
+}
+
+function getBackoffDelayMs() {
+  return Math.max(0, rateLimitBackoffUntil - Date.now());
+}
+
+function getTokenWaitMs() {
+  refillRateLimitTokens();
+  if (rateLimitTokens > 0) return 0;
+  const elapsed = Date.now() - rateLimitLastRefillAt;
+  return Math.max(0, RATE_LIMIT_REFILL_MS - elapsed);
+}
+
+function scheduleQueueDrain(delayMs) {
+  const waitMs = Math.max(0, delayMs);
+  if (translationQueueTimer) clearTimeout(translationQueueTimer);
+  translationQueueTimer = setTimeout(() => {
+    translationQueueTimer = null;
+    drainTranslationQueue();
+  }, waitMs);
+}
+
+function enqueueTranslation(text, videoUrl, currentTime, timeStr) {
+  const requestId = ++translationRequestCounter;
+  latestQueuedRequestId = requestId;
+  pendingTranslation = {
+    requestId,
+    text,
+    videoUrl,
+    currentTime,
+    timeStr,
+  };
+  drainTranslationQueue();
+}
+
+function drainTranslationQueue() {
+  if (!isEnabled || translationInFlight || !pendingTranslation) return;
+
+  const backoffDelayMs = getBackoffDelayMs();
+  if (backoffDelayMs > 0) {
+    scheduleQueueDrain(backoffDelayMs);
+    return;
+  }
+
+  const tokenWaitMs = getTokenWaitMs();
+  if (tokenWaitMs > 0) {
+    scheduleQueueDrain(tokenWaitMs);
+    return;
+  }
+
+  const request = pendingTranslation;
+  pendingTranslation = null;
+  translationInFlight = true;
+  rateLimitTokens = Math.max(0, rateLimitTokens - 1);
+
+  translateCaption(request)
+    .finally(() => {
+      translationInFlight = false;
+      if (pendingTranslation) {
+        drainTranslationQueue();
+      }
+    });
+}
+
 // ─── Initialisation ───────────────────────────────────────────────────────────
 function init() {
   console.log("[TMT] Initializing for video:", getVideoUrl());
@@ -86,6 +187,7 @@ function observeUrlChanges() {
     translationCache.clear();
     lastCaptionText = "";
     hideOverlay();
+    resetTranslationThrottleState();
     setTimeout(() => {
       const player = document.querySelector("#movie_player");
       if (player) attachCaptionObserver(player);
@@ -137,14 +239,16 @@ function getCurrentCaptionText(player) {
 // ─── Translation ──────────────────────────────────────────────────────────────
 function scheduleTranslation(text, videoUrl) {
   clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(() => translateCaption(text, videoUrl), 300);
+  debounceTimer = setTimeout(() => {
+    const currentTime = getCurrentVideoTime();
+    const timeStr = formatTime(currentTime);
+    enqueueTranslation(text, videoUrl, currentTime, timeStr);
+  }, 300);
 }
 
-async function translateCaption(text, videoUrl) {
+async function translateCaption(request) {
   if (!isEnabled) return;
-
-  const currentTime = getCurrentVideoTime();
-  const timeStr = formatTime(currentTime);
+  const { requestId, text, videoUrl, currentTime, timeStr } = request;
 
   if (srcLang === tgtLang) {
     console.log("[TMT] Caption (same language, no translation):", { time: timeStr, caption: text });
@@ -169,6 +273,35 @@ async function translateCaption(text, videoUrl) {
     });
 
     console.log("[TMT] Translation response:", response);
+
+    if (response?.httpStatus === 429 || /\b429\b/.test(response?.message || "")) {
+      const retryAfterMs = Number(response?.retryAfterMs);
+      const baseDelay = Number.isFinite(retryAfterMs) && retryAfterMs > 0
+        ? retryAfterMs
+        : rateLimitBackoffDelay;
+
+      rateLimitBackoffUntil = Date.now() + baseDelay;
+      rateLimitBackoffDelay = Math.min(baseDelay * 2, RATE_LIMIT_MAX_BACKOFF_MS);
+      console.warn("[TMT] Translation rate-limited; backing off:", {
+        until: new Date(rateLimitBackoffUntil).toISOString(),
+        nextDelayMs: rateLimitBackoffDelay,
+        videoUrl,
+      });
+
+      if (pendingTranslation) {
+        drainTranslationQueue();
+      }
+      return;
+    }
+
+    if (requestId < latestQueuedRequestId) {
+      console.log("[TMT] Dropping stale translation result:", {
+        time: timeStr,
+        original: text,
+        videoUrl,
+      });
+      return;
+    }
 
     // BUG FIX: renamed inner variable from `data` to `response` to avoid
     // redeclaration clash with the outer `data` parameter name that existed

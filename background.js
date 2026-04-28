@@ -30,7 +30,7 @@ function openDB() {
         store.createIndex("videoUrl", "videoUrl", { unique: false });
         // Compound index for dedup check
         store.createIndex("videoUrl_seconds", ["videoUrl", "seconds"], {
-          unique: false,
+          unique: true,
         });
       }
     };
@@ -47,20 +47,15 @@ async function addCaption(entry) {
     const idx = store.index("videoUrl_seconds");
     const getReq = idx.getKey([entry.videoUrl, entry.seconds]);
 
-    getReq.onsuccess = () => {
-      if (getReq.result !== undefined) { resolve(null); return; } // duplicate — skip
-      const putReq = store.add({
-        videoUrl: entry.videoUrl,
-        originalText: entry.originalText,
-        translatedText: entry.translatedText,
-        timeLabel: entry.timeLabel,
-        seconds: entry.seconds,
-        savedAt: Date.now(),
-      });
-      putReq.onsuccess = () => resolve(putReq.result);
-      putReq.onerror = (e) => reject(e.target.error);
+    const putReq = store.add(entry);
+    putReq.onerror = (e) => {
+      if (e.target.error.name === "ConstraintError") {
+        e.preventDefault(); // Ignore duplicates
+        resolve(null);
+      } else {
+        reject(e.target.error);
+      }
     };
-    getReq.onerror = (e) => reject(e.target.error);
   });
 }
 
@@ -111,15 +106,18 @@ function groupByVideo(scoredRecords, topN = 3) {
     .slice(0, topN);
 }
 
-async function getStats() {
-  const all = await getAllCaptions();
-  const videos = new Set(all.map((r) => r.videoUrl));
-  return { captionCount: all.length, videoCount: videos.size };
-}
+// async function getStats() {
+//   const db = await openDB();
+//   const tx = db.transaction(STORE, "readonly");
+//   const store = tx.objectStore(STORE);
+
+//   const countReq = store.count();
+//   return { videoCount: videos.size };
+// }
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 const TMT_API_URL = "https://tmt.ilprl.ku.edu.np/lang-translate";
-const TMT_API_KEY = "team_83d04ec49acc0584";
+const TMT_API_KEY = env.TMT_API_KEY; // Injected at build time from .env
 
 // ─── Install hook ─────────────────────────────────────────────────────────────
 chrome.runtime.onInstalled.addListener(() => {
@@ -151,12 +149,27 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     })
       .then(async (res) => {
         const contentType = res.headers.get("content-type") || "";
+        const retryAfterHeader = res.headers.get("retry-after");
+        const retryAfterMs = retryAfterHeader && !Number.isNaN(Number(retryAfterHeader))
+          ? Number(retryAfterHeader) * 1000
+          : null;
+
         if (!contentType.includes("application/json")) {
           const body = await res.text();
           console.warn("[TMT BG] Non-JSON response:", res.status, body.slice(0, 150));
-          return { message_type: "FAIL", message: `Server error (HTTP ${res.status})` };
+          return {
+            message_type: "FAIL",
+            message: `Server error (HTTP ${res.status})`,
+            httpStatus: res.status,
+            retryAfterMs,
+          };
         }
-        return res.json();
+        const data = await res.json();
+        return {
+          ...data,
+          httpStatus: res.status,
+          retryAfterMs,
+        };
       })
       .then((data) => sendResponse(data))
       .catch((err) => {
