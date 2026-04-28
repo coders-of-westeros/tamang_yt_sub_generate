@@ -1,13 +1,21 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TMT Subtitle Translator</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet">
   <style>
-    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
 
     :root {
       --bg: #0f0f0f;
@@ -94,7 +102,11 @@
       flex-shrink: 0;
     }
 
-    .switch input { opacity: 0; width: 0; height: 0; }
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
 
     .slider {
       position: absolute;
@@ -119,12 +131,12 @@
       transition: transform 0.2s, background 0.2s;
     }
 
-    input:checked + .slider {
+    input:checked+.slider {
       background: var(--accent);
       border-color: var(--accent);
     }
 
-    input:checked + .slider::before {
+    input:checked+.slider::before {
       transform: translate(18px, -50%);
       background: #fff;
     }
@@ -193,6 +205,113 @@
       margin-top: 4px;
     }
 
+    /* IndexedDB retrieval UI */
+    .stats-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .stat-card {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 10px;
+    }
+
+    .stat-value {
+      font-size: 16px;
+      font-weight: 700;
+      line-height: 1.1;
+    }
+
+    .stat-label {
+      margin-top: 2px;
+      font-size: 10px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+
+    .search-row {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .search-input {
+      width: 100%;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12px;
+      padding: 8px 10px;
+    }
+
+    .search-input:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    .search-btn {
+      background: linear-gradient(135deg, var(--accent), var(--accent2));
+      border: none;
+      border-radius: 8px;
+      color: #fff;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 8px 10px;
+      cursor: pointer;
+    }
+
+    .results-list {
+      margin-top: 10px;
+      max-height: 190px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #121212;
+    }
+
+    .result-item {
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .result-item:last-child {
+      border-bottom: none;
+    }
+
+    .result-video {
+      color: #ffb199;
+      font-size: 11px;
+      margin-bottom: 3px;
+      word-break: break-all;
+    }
+
+    .result-line {
+      font-size: 12px;
+      line-height: 1.35;
+      color: var(--text);
+    }
+
+    .result-meta {
+      margin-top: 4px;
+      font-size: 10px;
+      color: var(--muted);
+    }
+
+    .empty-state {
+      padding: 12px;
+      font-size: 11px;
+      color: var(--muted);
+      text-align: center;
+    }
+
     /* Status bar */
     .status-bar {
       padding: 10px 18px;
@@ -211,11 +330,21 @@
       animation: pulse 2s infinite;
     }
 
-    .status-dot.off { background: var(--muted); animation: none; }
+    .status-dot.off {
+      background: var(--muted);
+      animation: none;
+    }
 
     @keyframes pulse {
-      0%, 100% { opacity: 1; }
-      50% { opacity: 0.4; }
+
+      0%,
+      100% {
+        opacity: 1;
+      }
+
+      50% {
+        opacity: 0.4;
+      }
     }
 
     /* Save button */
@@ -236,8 +365,13 @@
       transition: opacity 0.15s, transform 0.1s;
     }
 
-    .save-btn:hover { opacity: 0.9; }
-    .save-btn:active { transform: scale(0.98); }
+    .save-btn:hover {
+      opacity: 0.9;
+    }
+
+    .save-btn:active {
+      transform: scale(0.98);
+    }
 
     /* Error */
     .error-msg {
@@ -249,6 +383,7 @@
     }
   </style>
 </head>
+
 <body>
 
   <div class="header">
@@ -295,6 +430,34 @@
     </div>
   </div>
 
+  <!-- IndexedDB stats -->
+  <div class="section">
+    <div class="section-title">Caption Store</div>
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-value" id="captionCount">0</div>
+        <div class="stat-label">Captions</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-value" id="videoCount">0</div>
+        <div class="stat-label">Videos</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- IndexedDB retrieval/search -->
+  <div class="section">
+    <div class="section-title">Search Saved Captions</div>
+    <div class="search-row">
+      <input type="text" id="searchInput" class="search-input"
+        placeholder="Find words in original or translated captions" />
+      <button id="searchBtn" class="search-btn">Search</button>
+    </div>
+    <div id="searchResults" class="results-list">
+      <div class="empty-state">Type a query to retrieve captions from IndexedDB.</div>
+    </div>
+  </div>
+
   <!-- Status -->
   <div class="status-bar">
     <div class="status-dot" id="statusDot"></div>
@@ -305,6 +468,7 @@
 
   <button class="save-btn" id="saveBtn">Apply Settings</button>
 
-  <script src="popup.js"></script>
+  <script type="module" src="popup.js"></script>
 </body>
+
 </html>

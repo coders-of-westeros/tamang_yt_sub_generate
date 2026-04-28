@@ -3,7 +3,6 @@
  * Captures YouTube auto-captions via MutationObserver,
  * translates them using the TMT API, and overlays the result.
  */
-// Diagnostic: confirm content script loaded
 console.log("[TMT] content script loaded");
 
 // ─── Configuration ────────────────────────────────────────────────────────────
@@ -12,14 +11,14 @@ const TMT_API_KEY = "team_83d04ec49acc0584";
 
 // ─── State ────────────────────────────────────────────────────────────────────
 let isEnabled = true;
-let srcLang = "en";       // Source language of YouTube video
-let tgtLang = "ne";       // Target translation language
-let lastCaptionText = ""; // Prevent re-translating the same text
-let translationCache = new Map(); // Cache: originalText -> translatedText
+let srcLang = "en";
+let tgtLang = "ne";
+let lastCaptionText = "";
+let translationCache = new Map();
 let debounceTimer = null;
 let overlayEl = null;
 let captionObserver = null;
-let playerObserver = null;
+let lastCaptionStartTime = null;
 
 // ─── Load settings from storage ───────────────────────────────────────────────
 chrome.storage.sync.get(["isEnabled", "srcLang", "tgtLang"], (data) => {
@@ -29,32 +28,48 @@ chrome.storage.sync.get(["isEnabled", "srcLang", "tgtLang"], (data) => {
   init();
 });
 
-// Listen for settings changes from popup
 chrome.runtime.onMessage.addListener((msg) => {
   if (msg.type === "SETTINGS_UPDATED") {
     isEnabled = msg.isEnabled;
     srcLang = msg.srcLang;
     tgtLang = msg.tgtLang;
-
-    if (!isEnabled) {
-      hideOverlay();
-    }
-    // Clear cache when languages change
+    if (!isEnabled) hideOverlay();
     translationCache.clear();
     lastCaptionText = "";
   }
 });
 
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+function getVideoId() {
+  const params = new URLSearchParams(window.location.search);
+  return params.get("v");
+}
+
+function getVideoUrl() {
+  const videoId = getVideoId();
+  return videoId ? `https://www.youtube.com/watch?v=${videoId}` : null;
+}
+
+function getCurrentVideoTime() {
+  const video = document.querySelector("video.html5-main-video");
+  return video ? Math.round(video.currentTime * 100) / 100 : null;
+}
+
+function formatTime(seconds) {
+  if (seconds === null || seconds === undefined) return "unknown";
+  const hrs = Math.floor(seconds / 3600);
+  const mins = Math.floor((seconds % 3600) / 60);
+  const secs = Math.floor(seconds % 60);
+  return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
 // ─── Initialisation ───────────────────────────────────────────────────────────
 function init() {
+  console.log("[TMT] Initializing for video:", getVideoUrl());
   createOverlay();
   waitForPlayer();
 }
 
-/**
- * YouTube is a SPA — the player may not exist yet.
- * Poll until we find #movie_player, then attach the caption observer.
- */
 function waitForPlayer() {
   const player = document.querySelector("#movie_player");
   if (player) {
@@ -62,22 +77,15 @@ function waitForPlayer() {
   } else {
     setTimeout(waitForPlayer, 1000);
   }
-
-  // Also handle navigation between videos (YouTube SPA)
   observeUrlChanges();
 }
 
-/**
- * Watch for YouTube's SPA navigation (yt-navigate-finish event).
- * Re-attach when the user navigates to a new video.
- */
 function observeUrlChanges() {
   document.addEventListener("yt-navigate-finish", () => {
+    console.log("[TMT] Navigated to new video:", getVideoUrl());
     translationCache.clear();
     lastCaptionText = "";
     hideOverlay();
-
-    // Small delay to let the new player render
     setTimeout(() => {
       const player = document.querySelector("#movie_player");
       if (player) attachCaptionObserver(player);
@@ -86,10 +94,6 @@ function observeUrlChanges() {
 }
 
 // ─── Caption Observer ─────────────────────────────────────────────────────────
-/**
- * Attach a MutationObserver to the caption container inside the player.
- * YouTube renders captions inside .caption-window > .ytp-caption-segment
- */
 function attachCaptionObserver(player) {
   if (captionObserver) captionObserver.disconnect();
 
@@ -97,8 +101,18 @@ function attachCaptionObserver(player) {
     const captionText = getCurrentCaptionText(player);
     if (captionText && captionText !== lastCaptionText) {
       lastCaptionText = captionText;
-      scheduleTranslation(captionText);
+      lastCaptionStartTime = getCurrentVideoTime();
+      scheduleTranslation(captionText, getVideoUrl());
     } else if (!captionText) {
+      if (lastCaptionStartTime !== null) {
+        const endTime = getCurrentVideoTime();
+        console.log("[TMT] Caption ended:", {
+          caption: lastCaptionText,
+          startTime: formatTime(lastCaptionStartTime),
+          endTime: formatTime(endTime),
+          duration: Math.round((endTime - lastCaptionStartTime) * 100) / 100 + " sec",
+        });
+      }
       hideOverlay();
     }
   });
@@ -110,14 +124,9 @@ function attachCaptionObserver(player) {
   });
 }
 
-/**
- * Collect all visible caption segment text from the player.
- * YouTube splits one subtitle line across multiple .ytp-caption-segment spans.
- */
 function getCurrentCaptionText(player) {
   const segments = player.querySelectorAll(".ytp-caption-segment");
   if (!segments.length) return "";
-
   return Array.from(segments)
     .map((s) => s.textContent.trim())
     .filter(Boolean)
@@ -126,53 +135,80 @@ function getCurrentCaptionText(player) {
 }
 
 // ─── Translation ──────────────────────────────────────────────────────────────
-/**
- * Debounce translation by 300 ms — YouTube sometimes fires rapid DOM updates
- * for the same subtitle; we only want to translate the settled text.
- */
-function scheduleTranslation(text) {
+function scheduleTranslation(text, videoUrl) {
   clearTimeout(debounceTimer);
-  debounceTimer = setTimeout(() => translateCaption(text), 300);
+  debounceTimer = setTimeout(() => translateCaption(text, videoUrl), 300);
 }
 
-async function translateCaption(text) {
+async function translateCaption(text, videoUrl) {
   if (!isEnabled) return;
+
+  const currentTime = getCurrentVideoTime();
+  const timeStr = formatTime(currentTime);
+
   if (srcLang === tgtLang) {
+    console.log("[TMT] Caption (same language, no translation):", { time: timeStr, caption: text });
     showOverlay(text);
     return;
   }
 
-  // Serve from cache if available
   const cacheKey = `${srcLang}→${tgtLang}:${text}`;
   if (translationCache.has(cacheKey)) {
-    showOverlay(translationCache.get(cacheKey));
+    const cached = translationCache.get(cacheKey);
+    console.log("[TMT] Caption (from cache):", { time: timeStr, original: text, translated: cached });
+    showOverlay(cached);
     return;
   }
 
   try {
-    // ✅ Route through background service worker to avoid CORS restrictions.
-    // Content scripts cannot directly fetch cross-origin URLs from page context.
-    const data = await chrome.runtime.sendMessage({
+    const response = await chrome.runtime.sendMessage({
       type: "TRANSLATE",
       text,
       srcLang,
       tgtLang,
     });
-    console.log("[TMT] Translation request sent:", { text, srcLang, tgtLang });
-    console.log("[TMT] Translation response:", data);
 
-    if (data && data.message_type === "SUCCESS" && data.output) {
-      translationCache.set(cacheKey, data.output);
+    console.log("[TMT] Translation response:", response);
+
+    // BUG FIX: renamed inner variable from `data` to `response` to avoid
+    // redeclaration clash with the outer `data` parameter name that existed
+    // in the original code (would cause SyntaxError at runtime).
+    if (response && response.message_type === "SUCCESS" && response.output) {
+      const translatedText = response.output;
+
+      translationCache.set(cacheKey, translatedText);
       if (translationCache.size > 200) {
-        const firstKey = translationCache.keys().next().value;
-        translationCache.delete(firstKey);
+        translationCache.delete(translationCache.keys().next().value);
       }
-      showOverlay(data.output);
+
+      console.log("[TMT] Caption (translated):", {
+        time: timeStr,
+        seconds: currentTime,
+        original: text,
+        translated: translatedText,
+        videoUrl,
+      });
+
+      // Persist to IndexedDB via background worker (avoids popup-only context issues)
+      if (videoUrl) {
+        chrome.runtime.sendMessage({
+          type: "ADD_TO_DB",
+          payload: {
+            videoUrl,
+            originalText: text,
+            translatedText,
+            timeLabel: timeStr,
+            seconds: currentTime,
+          },
+        });
+      }
+
+      showOverlay(translatedText);
     } else {
-      console.warn("[TMT] Translation failed:", data?.message);
+      console.warn("[TMT] Translation failed:", response?.message, { time: timeStr });
     }
   } catch (err) {
-    console.error("[TMT] Messaging error:", err);
+    console.error("[TMT] Messaging error:", err, { time: timeStr });
   }
 }
 
@@ -182,16 +218,26 @@ function createOverlay() {
 
   overlayEl = document.createElement("div");
   overlayEl.id = "tmt-subtitle-overlay";
-  overlayEl.style.display = "none";
+  overlayEl.style.cssText = `
+    display: none;
+    position: fixed;
+    z-index: 9999;
+    background: rgba(0,0,0,0.75);
+    color: #fff;
+    font-size: 18px;
+    font-family: sans-serif;
+    padding: 6px 14px;
+    border-radius: 4px;
+    text-align: center;
+    pointer-events: none;
+    max-width: 860px;
+  `;
   document.body.appendChild(overlayEl);
-
-  // Keep overlay positioned over the video player
   window.addEventListener("resize", repositionOverlay);
 }
 
 function showOverlay(text) {
   if (!overlayEl || !isEnabled) return;
-
   overlayEl.textContent = text;
   repositionOverlay();
   overlayEl.style.display = "block";
@@ -201,24 +247,15 @@ function hideOverlay() {
   if (overlayEl) overlayEl.style.display = "none";
 }
 
-/**
- * Position the overlay at the bottom-center of the video,
- * just above YouTube's own caption line.
- */
 function repositionOverlay() {
   const video = document.querySelector("video.html5-main-video");
   if (!video || !overlayEl) return;
 
   const rect = video.getBoundingClientRect();
-
-  // Cap width at 85% of video width or 860px, whichever is smaller
   const overlayWidth = Math.min(rect.width * 0.85, 860);
 
-  // Center horizontally within the video bounds
   overlayEl.style.width = overlayWidth + "px";
-  overlayEl.style.left = (rect.left + (rect.width - overlayWidth) / 2) + "px";
-  overlayEl.style.transform = "none"; // override CSS fallback transform
-
-  // Place ~80% down the video height (above YouTube's own captions)
-  overlayEl.style.top = (rect.top + rect.height * 0.80) + "px";
+  overlayEl.style.left = rect.left + (rect.width - overlayWidth) / 2 + "px";
+  overlayEl.style.transform = "none";
+  overlayEl.style.top = rect.top + rect.height * 0.80 + "px";
 }
