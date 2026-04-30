@@ -5,7 +5,7 @@
  */
 
 const DB_NAME = "tmt_captions";
-const DB_VERSION = 1;
+const DB_VERSION = 3;
 const STORE = "captions";
 
 let _db = null;
@@ -22,15 +22,30 @@ export function openDB() {
 
         req.onupgradeneeded = (e) => {
             const db = e.target.result;
+            const oldVersion = e.oldVersion;
 
+            let store;
             if (!db.objectStoreNames.contains(STORE)) {
                 // id is auto-incremented; we also index on videoUrl for quick per-video queries
-                const store = db.createObjectStore(STORE, {
+                store = db.createObjectStore(STORE, {
                     keyPath: "id",
                     autoIncrement: true,
                 });
                 store.createIndex("videoUrl", "videoUrl", { unique: false });
-                store.createIndex("videoUrl_seconds", ["videoUrl", "seconds"], { unique: true });
+            } else {
+                store = e.target.transaction.objectStore(STORE);
+            }
+
+            // v2 migration: replace old 2-field index with 4-field language-aware index
+            if (oldVersion < 2) {
+                if (store.indexNames.contains("videoUrl_seconds")) {
+                    store.deleteIndex("videoUrl_seconds");
+                }
+                store.createIndex(
+                    "videoUrl_seconds_langs",
+                    ["videoUrl", "seconds", "srcLang", "tgtLang"],
+                    { unique: true }
+                );
             }
         };
 
@@ -61,29 +76,27 @@ export async function addCaption(entry) {
         const tx = db.transaction(STORE, "readwrite");
         const store = tx.objectStore(STORE);
 
-        // Check for an existing record with the same videoUrl + seconds
-        const idx = store.index("videoUrl_seconds");
-        const getReq = idx.getKey([entry.videoUrl, entry.seconds]);
+        const putReq = store.add({
+            videoUrl: entry.videoUrl,
+            videoTitle: entry.videoTitle || null,
+            originalText: entry.originalText,
+            translatedText: entry.translatedText,
+            timeLabel: entry.timeLabel,
+            seconds: entry.seconds,
+            srcLang: entry.srcLang,
+            tgtLang: entry.tgtLang,
+            savedAt: Date.now(),
+        });
 
-        getReq.onsuccess = () => {
-            if (getReq.result !== undefined) {
-                // Already stored — skip
+        putReq.onsuccess = () => resolve(putReq.result);
+        putReq.onerror = (e) => {
+            if (e.target.error.name === "ConstraintError") {
+                e.preventDefault(); // Ignore duplicates silently
                 resolve(null);
-                return;
+            } else {
+                reject(e.target.error);
             }
-            const putReq = store.add({
-                videoUrl: entry.videoUrl,
-                originalText: entry.originalText,
-                translatedText: entry.translatedText,
-                timeLabel: entry.timeLabel,
-                seconds: entry.seconds,
-                savedAt: Date.now(),
-            });
-            putReq.onsuccess = () => resolve(putReq.result);
-            putReq.onerror = (e) => reject(e.target.error);
         };
-
-        getReq.onerror = (e) => reject(e.target.error);
     });
 }
 
@@ -122,77 +135,141 @@ export async function getCaptionsByVideo(videoUrl) {
     });
 }
 
-/**
- * Simple full-text search without FlexSearch (fallback).
- * Searches both originalText and translatedText fields.
- * Returns records scored by keyword match count, sorted descending.
- *
- * @param {string} query
- * @param {number} [limit=50]
- * @returns {Promise<Array>} — scored caption records
- */
-export async function searchCaptions(query, limit = 50) {
-    const all = await getAllCaptions();
-    const terms = query
-        .toLowerCase()
+const STOP_WORDS = new Set(["a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "if", "in", "into", "is", "it", "no", "not", "of", "on", "or", "such", "that", "the", "their", "then", "there", "these", "they", "this", "to", "was", "will", "with"]);
+
+function tokenize(text) {
+    return text.toLowerCase()
+        .replace(/[^\w\s\u0900-\u097F]/g, "") // support English and Devanagari
         .split(/\s+/)
-        .filter((t) => t.length > 1);
+        .filter(w => w.length > 1 && !STOP_WORDS.has(w));
+}
 
-    if (!terms.length) return [];
+function getWordSimilarity(w1, w2) {
+    if (w1 === w2) return 1.0;
+    if (w1.length < 2 || w2.length < 2) return 0.0;
 
-    const scored = all
-        .map((rec) => {
-            const haystack =
-                `${rec.originalText} ${rec.translatedText}`.toLowerCase();
-            let score = 0;
-            for (const term of terms) {
-                // Count occurrences for a richer score
-                let pos = 0;
-                while ((pos = haystack.indexOf(term, pos)) !== -1) {
-                    score++;
-                    pos += term.length;
-                }
-            }
-            return { ...rec, score };
-        })
-        .filter((r) => r.score > 0)
-        .sort((a, b) => b.score - a.score)
-        .slice(0, limit);
+    const bg1 = [];
+    for (let i = 0; i < w1.length - 1; i++) bg1.push(w1.slice(i, i + 2));
+    const bg2 = [];
+    for (let i = 0; i < w2.length - 1; i++) bg2.push(w2.slice(i, i + 2));
 
-    return scored;
+    bg1.sort();
+    bg2.sort();
+
+    let intersection = 0;
+    let i = 0, j = 0;
+    while (i < bg1.length && j < bg2.length) {
+        if (bg1[i] === bg2[j]) { intersection++; i++; j++; }
+        else if (bg1[i] < bg2[j]) i++;
+        else j++;
+    }
+    return (2.0 * intersection) / (bg1.length + bg2.length);
 }
 
 /**
- * Group scored caption records by video URL.
- * Returns the top `topN` videos ranked by their aggregate score.
- *
- * @param {Array}  scoredRecords — output of searchCaptions()
- * @param {number} topN
- * @returns {Array<{videoUrl, totalScore, bestMatch, allMatches}>}
+ * Advanced full-text search with fuzzy matching and scoring.
  */
-export function groupByVideo(scoredRecords, topN = 3) {
-    const map = new Map(); // videoUrl -> { totalScore, bestMatch, allMatches }
+export async function searchCaptions(query) {
+    const allCaptions = await getAllCaptions();
+    const queryWords = tokenize(query);
+    if (!queryWords.length) return [];
 
-    for (const rec of scoredRecords) {
-        if (!map.has(rec.videoUrl)) {
-            map.set(rec.videoUrl, {
-                videoUrl: rec.videoUrl,
-                totalScore: 0,
-                bestMatch: rec,   // highest individual score for this video
-                allMatches: [],
-            });
+    const scoredCaptions = [];
+
+    for (const caption of allCaptions) {
+        const captionText = `${caption.originalText} ${caption.translatedText}`;
+        const captionWords = tokenize(captionText);
+        const titleWords = tokenize(caption.videoTitle || "");
+
+        if (!captionWords.length && !titleWords.length) continue;
+
+        // ── Caption-level score (drives individual caption ranking) ──────────
+        let captionScore = 0;
+        let matchedTermsCount = 0;
+
+        for (const qWord of queryWords) {
+            let maxCapSim = 0;
+            for (const cWord of captionWords) {
+                const sim = getWordSimilarity(qWord, cWord);
+                if (sim > maxCapSim) maxCapSim = sim;
+            }
+            if (maxCapSim > 0.65) {
+                matchedTermsCount++;
+                captionScore += maxCapSim === 1.0 ? 2.0 : maxCapSim;
+            }
         }
-        const entry = map.get(rec.videoUrl);
-        entry.totalScore += rec.score;
-        entry.allMatches.push(rec);
-        if (rec.score > entry.bestMatch.score) {
-            entry.bestMatch = rec;
+
+        // Multi-term phrase bonus (caption only)
+        if (matchedTermsCount > 1) {
+            captionScore *= (1 + (matchedTermsCount * 0.25));
+        }
+
+        // ── Title-level score (stored as metadata, applied at video level) ───
+        // This does NOT inflate individual caption scores.
+        // groupByVideo uses it once to boost the whole video's rank.
+        let titleScore = 0;
+        for (const qWord of queryWords) {
+            let maxTitleSim = 0;
+            for (const tWord of titleWords) {
+                const sim = getWordSimilarity(qWord, tWord);
+                if (sim > maxTitleSim) maxTitleSim = sim;
+            }
+            if (maxTitleSim > 0.65) {
+                titleScore += maxTitleSim === 1.0 ? 2.0 : maxTitleSim;
+            }
+        }
+
+        // Only include captions that have either a caption match OR a title match
+        if (captionScore > 0 || titleScore > 0) {
+            scoredCaptions.push({ ...caption, score: captionScore, captionScore, titleScore });
         }
     }
 
-    return Array.from(map.values())
-        .sort((a, b) => b.totalScore - a.totalScore)
-        .slice(0, topN);
+    return scoredCaptions.sort((a, b) => b.score - a.score);
+}
+
+/**
+ * Group scored caption records by video URL and rank them.
+ */
+export function groupByVideo(scoredCaptions, topNVideos = 3, topNCaptions = 5) {
+    const videoMap = new Map();
+
+    for (const cap of scoredCaptions) {
+        if (!videoMap.has(cap.videoUrl)) {
+            const storedTitle = cap.videoTitle;
+            const videoIdMatch = cap.videoUrl.match(/v=([^&]+)/);
+            const videoTitle = storedTitle
+                || (videoIdMatch ? `YouTube Video (${videoIdMatch[1]})` : cap.videoUrl);
+
+            // Compute title score once per video (use the first caption's titleScore
+            // since all captions from the same video have the same titleScore)
+            videoMap.set(cap.videoUrl, {
+                videoUrl: cap.videoUrl,
+                videoTitle,
+                titleScore: cap.titleScore || 0,
+                totalScore: 0,
+                captions: []
+            });
+        }
+
+        videoMap.get(cap.videoUrl).captions.push(cap);
+    }
+
+    const grouped = Array.from(videoMap.values());
+
+    for (const group of grouped) {
+        // Rank captions within the video by their own caption-only score
+        group.captions.sort((a, b) => b.captionScore - a.captionScore);
+        group.topCaptions = group.captions.slice(0, topNCaptions);
+
+        // Video total = sum of top caption scores + title bonus (applied once, not per caption)
+        const captionTotal = group.topCaptions.reduce((sum, c) => sum + c.captionScore, 0);
+        const titleBonus = group.titleScore * 1.5; // title match lifts the whole video
+        group.totalScore = captionTotal + titleBonus;
+    }
+
+    grouped.sort((a, b) => b.totalScore - a.totalScore);
+    return grouped.slice(0, topNVideos);
 }
 
 /**

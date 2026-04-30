@@ -31,7 +31,7 @@
     }
 
     body {
-      width: 300px;
+      width: 500px;
       background: var(--bg);
       color: var(--text);
       font-family: 'Plus Jakarta Sans', sans-serif;
@@ -381,6 +381,88 @@
       padding: 0 18px 10px;
       display: none;
     }
+
+    /* AI Key Input */
+    .api-key-input {
+      width: 100%;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 11px;
+      padding: 7px 10px;
+      margin-bottom: 8px;
+    }
+
+    .api-key-input:focus {
+      outline: none;
+      border-color: #a855f7;
+    }
+
+    .api-key-input::placeholder {
+      color: var(--muted);
+    }
+
+    /* Ask AI button */
+    .ai-btn {
+      background: linear-gradient(135deg, #7c3aed, #a855f7);
+      border: none;
+      border-radius: 8px;
+      color: #fff;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 8px 10px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: opacity 0.15s;
+    }
+
+    .ai-btn:hover {
+      opacity: 0.9;
+    }
+
+    .ai-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    /* AI results */
+    .ai-results {
+      margin-top: 10px;
+      border: 1px solid #7c3aed44;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #1a1028, #141420);
+      overflow: hidden;
+    }
+
+    .ai-results-header {
+      padding: 8px 10px;
+      font-size: 11px;
+      font-weight: 700;
+      color: #a855f7;
+      border-bottom: 1px solid #7c3aed33;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .ai-result-item {
+      padding: 9px 10px;
+      border-bottom: 1px solid #7c3aed22;
+    }
+
+    .ai-result-item:last-child {
+      border-bottom: none;
+    }
+
+    .ai-reason {
+      font-size: 11px;
+      color: #c084fc;
+      font-style: italic;
+      margin-top: 4px;
+    }
   </style>
 </head>
 
@@ -448,14 +530,17 @@
   <!-- IndexedDB retrieval/search -->
   <div class="section">
     <div class="section-title">Search Saved Captions</div>
-    <div class="search-row">
+    <input type="password" id="geminiApiKey" class="api-key-input" placeholder="Gemini API key (for AI search)" />
+    <div class="search-row" style="grid-template-columns: 1fr auto auto;">
       <input type="text" id="searchInput" class="search-input"
         placeholder="Find words in original or translated captions" />
       <button id="searchBtn" class="search-btn">Search</button>
+      <button id="askAiBtn" class="ai-btn">✨ Ask AI</button>
     </div>
     <div id="searchResults" class="results-list">
       <div class="empty-state">Type a query to retrieve captions from IndexedDB.</div>
     </div>
+    <div id="aiResults" class="ai-results" style="display: none;"></div>
   </div>
 
   <!-- Status -->

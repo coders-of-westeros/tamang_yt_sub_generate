@@ -11,7 +11,7 @@
 // We inline a minimal version to keep a single background file without bundling.
 
 const DB_NAME = "tmt_captions";
-const DB_VERSION = 1;
+const DB_VERSION = 2; // bumped: compound index now includes srcLang + tgtLang
 const STORE = "captions";
 
 let _db = null;
@@ -22,16 +22,31 @@ function openDB() {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = (e) => {
       const db = e.target.result;
+      const oldVersion = e.oldVersion;
+
+      // Create store on fresh install
+      let store;
       if (!db.objectStoreNames.contains(STORE)) {
-        const store = db.createObjectStore(STORE, {
+        store = db.createObjectStore(STORE, {
           keyPath: "id",
           autoIncrement: true,
         });
         store.createIndex("videoUrl", "videoUrl", { unique: false });
-        // Compound index for dedup check
-        store.createIndex("videoUrl_seconds", ["videoUrl", "seconds"], {
-          unique: true,
-        });
+      } else {
+        store = e.target.transaction.objectStore(STORE);
+      }
+
+      // v2 migration: replace old 2-field index with 4-field language-aware index
+      if (oldVersion < 2) {
+        if (store.indexNames.contains("videoUrl_seconds")) {
+          store.deleteIndex("videoUrl_seconds");
+        }
+        // Compound index: videoUrl + seconds + srcLang + tgtLang  →  unique translation
+        store.createIndex(
+          "videoUrl_seconds_langs",
+          ["videoUrl", "seconds", "srcLang", "tgtLang"],
+          { unique: true }
+        );
       }
     };
     req.onsuccess = (e) => { _db = e.target.result; resolve(_db); };
@@ -44,18 +59,32 @@ async function addCaption(entry) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE, "readwrite");
     const store = tx.objectStore(STORE);
-    const idx = store.index("videoUrl_seconds");
-    const getReq = idx.getKey([entry.videoUrl, entry.seconds]);
 
     const putReq = store.add(entry);
+    putReq.onsuccess = () => resolve(putReq.result);
     putReq.onerror = (e) => {
       if (e.target.error.name === "ConstraintError") {
-        e.preventDefault(); // Ignore duplicates
+        e.preventDefault(); // Ignore duplicates silently
         resolve(null);
       } else {
         reject(e.target.error);
       }
     };
+  });
+}
+
+/**
+ * Look up an existing translation in IndexedDB.
+ * Returns the stored record (or null if not found).
+ */
+async function getCachedTranslation(videoUrl, seconds, srcLang, tgtLang) {
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, "readonly");
+    const idx = tx.objectStore(STORE).index("videoUrl_seconds_langs");
+    const req = idx.get([videoUrl, seconds, srcLang, tgtLang]);
+    req.onsuccess = () => resolve(req.result ?? null);
+    req.onerror = (e) => reject(e.target.error);
   });
 }
 
@@ -117,7 +146,7 @@ function groupByVideo(scoredRecords, topN = 3) {
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 const TMT_API_URL = "https://tmt.ilprl.ku.edu.np/lang-translate";
-const TMT_API_KEY = env.TMT_API_KEY; // Injected at build time from .env
+const TMT_API_KEY = "team_83d04ec49acc0584";
 
 // ─── Install hook ─────────────────────────────────────────────────────────────
 chrome.runtime.onInstalled.addListener(() => {
@@ -180,10 +209,29 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true; // keep channel open
   }
 
+  // ── GET_CACHED_TRANSLATION ─────────────────────────────────────────────────
+  if (msg.type === "GET_CACHED_TRANSLATION") {
+    const { videoUrl, seconds, srcLang, tgtLang } = msg.payload;
+    getCachedTranslation(videoUrl, seconds, srcLang, tgtLang)
+      .then((record) => {
+        if (record) {
+          console.log("[TMT BG] Cache HIT for", videoUrl, "@", seconds, `[${srcLang}→${tgtLang}]`);
+          sendResponse({ found: true, translatedText: record.translatedText });
+        } else {
+          sendResponse({ found: false });
+        }
+      })
+      .catch((err) => {
+        console.error("[TMT BG] DB cache lookup error:", err);
+        sendResponse({ found: false });
+      });
+    return true;
+  }
+
   // ── ADD_TO_DB ──────────────────────────────────────────────────────────────
   if (msg.type === "ADD_TO_DB") {
-    const { videoUrl, originalText, translatedText, timeLabel, seconds } = msg.payload;
-    addCaption({ videoUrl, originalText, translatedText, timeLabel, seconds })
+    const { videoUrl, videoTitle, originalText, translatedText, timeLabel, seconds, srcLang, tgtLang } = msg.payload;
+    addCaption({ videoUrl, videoTitle, originalText, translatedText, timeLabel, seconds, srcLang, tgtLang })
       .then((id) => {
         if (id !== null) console.log("[TMT BG] Saved caption id:", id, "@", timeLabel);
         sendResponse({ message_type: "SUCCESS" });
@@ -219,6 +267,86 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     getStats()
       .then((stats) => sendResponse(stats))
       .catch(() => sendResponse({ captionCount: 0, videoCount: 0 }));
+    return true;
+  }
+
+  // ── GEMINI_RERANK ─────────────────────────────────────────────────────────
+  // Uses Gemini to semantically re-rank search results.
+  // Expects: { query, candidates: [{videoUrl, timeLabel, seconds, originalText, translatedText}], geminiApiKey }
+  if (msg.type === "GEMINI_RERANK") {
+    const { query, candidates, geminiApiKey } = msg;
+
+    if (!geminiApiKey) {
+      sendResponse({ error: "No Gemini API key configured." });
+      return true;
+    }
+
+    // Build a compact numbered list of candidates for the prompt
+    const candidateList = candidates
+      .map((c, i) => `[${i}] (${c.timeLabel} | ${c.videoUrl}) EN: "${c.originalText}" → TR: "${c.translatedText}"`)
+      .join("\n");
+
+    const systemPrompt = `You are an expert video content search assistant. The user has a library of translated YouTube captions stored locally. They searched for something and the local fuzzy search returned a list of candidate captions. Your job is to pick the 2 captions that BEST match the user's intent.
+
+Rules:
+- Return EXACTLY 2 picks (or fewer if the list has fewer than 2 relevant items).
+- For each pick, return its index number and a 1-sentence explanation of why it matches.
+- Return ONLY valid JSON — no markdown fences, no extra text.
+
+Response schema:
+{ "picks": [ { "index": <number>, "reason": "<string>" } ] }`;
+
+    const userPrompt = `User query: "${query}"
+
+Candidate captions:
+${candidateList}
+
+Return the 2 best matches as JSON.`;
+
+    const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${geminiApiKey}`;
+
+    fetch(GEMINI_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        system_instruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ parts: [{ text: userPrompt }] }],
+        generationConfig: {
+          temperature: 0.1,
+          maxOutputTokens: 512,
+          responseMimeType: "application/json",
+        },
+      }),
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          const errText = await res.text();
+          console.error("[TMT BG] Gemini API error:", res.status, errText.slice(0, 300));
+          return { error: `Gemini API error (HTTP ${res.status})` };
+        }
+        const data = await res.json();
+        const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+        try {
+          const parsed = JSON.parse(rawText);
+          // Map indices back to full caption objects
+          const results = (parsed.picks || [])
+            .filter((p) => p.index >= 0 && p.index < candidates.length)
+            .map((p) => ({
+              ...candidates[p.index],
+              aiReason: p.reason,
+            }));
+          return { results };
+        } catch (parseErr) {
+          console.error("[TMT BG] Gemini JSON parse error:", parseErr, rawText.slice(0, 200));
+          return { error: "Failed to parse Gemini response." };
+        }
+      })
+      .then((result) => sendResponse(result))
+      .catch((err) => {
+        console.error("[TMT BG] Gemini fetch error:", err);
+        sendResponse({ error: err.message });
+      });
+
     return true;
   }
 

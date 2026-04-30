@@ -16,14 +16,23 @@ const videoCountEl = document.getElementById("videoCount");
 const searchInput = document.getElementById("searchInput");
 const searchBtn = document.getElementById("searchBtn");
 const searchResults = document.getElementById("searchResults");
+const askAiBtn = document.getElementById("askAiBtn");
+const aiResultsEl = document.getElementById("aiResults");
+const geminiApiKeyInput = document.getElementById("geminiApiKey");
 
 // ── Load saved settings ────────────────────────────────────────────────────────
-chrome.storage.sync.get(["isEnabled", "srcLang", "tgtLang"], (data) => {
+chrome.storage.sync.get(["isEnabled", "srcLang", "tgtLang", "geminiApiKey"], (data) => {
   enableToggle.checked = data.isEnabled !== false;
   if (data.srcLang) srcLangEl.value = data.srcLang;
   if (data.tgtLang) tgtLangEl.value = data.tgtLang;
+  if (data.geminiApiKey) geminiApiKeyInput.value = data.geminiApiKey;
   updateStatus();
   loadStats();
+});
+
+// Auto-save the API key on blur
+geminiApiKeyInput?.addEventListener("change", () => {
+  chrome.storage.sync.set({ geminiApiKey: geminiApiKeyInput.value.trim() });
 });
 
 function escapeHtml(text = "") {
@@ -61,18 +70,35 @@ function renderResults(grouped = []) {
 
   const html = grouped
     .map((group) => {
-      const best = group.bestMatch || {};
-      const videoUrl = escapeHtml(group.videoUrl || "");
-      const timeLabel = escapeHtml(best.timeLabel || "unknown");
-      const original = escapeHtml(truncate(best.originalText || ""));
-      const translated = escapeHtml(truncate(best.translatedText || ""));
-      const deepLink = `${group.videoUrl || ""}&t=${Math.max(0, Math.floor(Number(best.seconds || 0)))}s`;
+      const videoTitle = escapeHtml(group.videoTitle || group.videoUrl);
+      const videoScore = Number(group.totalScore || 0).toFixed(2);
+      const videoLink = escapeHtml(group.videoUrl || "");
+
+      const captionsHtml = (group.topCaptions || []).map((cap) => {
+          const timeLabel = escapeHtml(cap.timeLabel || "unknown");
+          const original = escapeHtml(truncate(cap.originalText || ""));
+          const translated = escapeHtml(truncate(cap.translatedText || ""));
+          const capScore = Number(cap.score || 0).toFixed(2);
+          const deepLink = `${group.videoUrl || ""}&t=${Math.max(0, Math.floor(Number(cap.seconds || 0)))}s`;
+          const titleBadge = (cap.titleScore > 0)
+              ? `<span style="font-size: 9px; background: #7c3aed33; color: #a78bfa; border-radius: 4px; padding: 1px 5px; margin-left: 4px;">title match</span>`
+              : "";
+
+          return `
+            <div class="result-caption-item" style="margin-left: 10px; margin-top: 8px; border-left: 2px solid #555; padding-left: 8px;">
+              <div class="result-line"><strong>${timeLabel}</strong>${titleBadge} • ${translated || original}</div>
+              <div class="result-meta" style="font-size: 0.85em; color: #aaa;">Score: ${capScore} • <a href="${escapeHtml(deepLink)}" target="_blank" rel="noopener noreferrer">Jump to timestamp</a></div>
+            </div>
+          `;
+      }).join("");
 
       return `
-        <div class="result-item">
-          <div class="result-video">${videoUrl}</div>
-          <div class="result-line"><strong>${timeLabel}</strong> • ${translated || original}</div>
-          <div class="result-meta">Best match score: ${Number(group.totalScore || 0)} • <a href="${escapeHtml(deepLink)}" target="_blank" rel="noopener noreferrer">Open at timestamp</a></div>
+        <div class="result-item" style="margin-bottom: 16px; padding-bottom: 8px; border-bottom: 1px solid #444;">
+          <div class="result-video" style="font-weight: bold; color: #4dabf7; margin-bottom: 4px;">
+            <a href="${videoLink}" target="_blank" rel="noopener noreferrer" style="color: #4dabf7; text-decoration: none;">${videoTitle}</a>
+            <span style="font-size: 0.85em; font-weight: normal; color: #888;">(Score: ${videoScore})</span>
+          </div>
+          ${captionsHtml}
         </div>
       `;
     })
@@ -90,8 +116,8 @@ async function runSearch() {
 
   searchResults.innerHTML = '<div class="empty-state">Searching…</div>';
   try {
-    const scored = await searchCaptions(query, 120);
-    const grouped = groupByVideo(scored, 8);
+    const scored = await searchCaptions(query);
+    const grouped = groupByVideo(scored, 3, 5);
     renderResults(grouped || []);
   } catch (_err) {
     searchResults.innerHTML = '<div class="empty-state">Search failed. Try again.</div>';
@@ -112,6 +138,101 @@ searchBtn?.addEventListener("click", runSearch);
 searchInput?.addEventListener("keydown", (e) => {
   if (e.key === "Enter") runSearch();
 });
+
+// ── Ask AI ────────────────────────────────────────────────────────────────────
+function renderAiResults(results) {
+  if (!results.length) {
+    aiResultsEl.style.display = "block";
+    aiResultsEl.innerHTML = `
+      <div class="ai-results-header">✨ AI Results</div>
+      <div class="empty-state">AI could not find relevant matches.</div>
+    `;
+    return;
+  }
+
+  const html = results.map((r) => {
+    const timeLabel = escapeHtml(r.timeLabel || "unknown");
+    const original = escapeHtml(truncate(r.originalText || ""));
+    const translated = escapeHtml(truncate(r.translatedText || ""));
+    const reason = escapeHtml(r.aiReason || "");
+    const deepLink = `${r.videoUrl || ""}&t=${Math.max(0, Math.floor(Number(r.seconds || 0)))}s`;
+
+    return `
+      <div class="ai-result-item">
+        <div class="result-line"><strong>${timeLabel}</strong> • ${translated || original}</div>
+        <div class="ai-reason">💡 ${reason}</div>
+        <div class="result-meta" style="margin-top: 4px; font-size: 10px; color: #888;"><a href="${escapeHtml(deepLink)}" target="_blank" rel="noopener noreferrer" style="color: #a855f7;">Jump to timestamp</a></div>
+      </div>
+    `;
+  }).join("");
+
+  aiResultsEl.style.display = "block";
+  aiResultsEl.innerHTML = `
+    <div class="ai-results-header">✨ AI Picks</div>
+    ${html}
+  `;
+}
+
+async function runAiSearch() {
+  const query = (searchInput.value || "").trim();
+  if (!query) {
+    aiResultsEl.style.display = "block";
+    aiResultsEl.innerHTML = `<div class="ai-results-header">✨ AI</div><div class="empty-state">Enter a search query first.</div>`;
+    return;
+  }
+
+  const apiKey = geminiApiKeyInput?.value?.trim();
+  if (!apiKey) {
+    aiResultsEl.style.display = "block";
+    aiResultsEl.innerHTML = `<div class="ai-results-header">✨ AI</div><div class="empty-state">Please enter your Gemini API key above.</div>`;
+    return;
+  }
+
+  // Show loading state
+  askAiBtn.disabled = true;
+  askAiBtn.textContent = "⏳ Thinking…";
+  aiResultsEl.style.display = "block";
+  aiResultsEl.innerHTML = `<div class="ai-results-header">✨ AI</div><div class="empty-state">Searching locally & asking Gemini…</div>`;
+
+  try {
+    // Step 1: Local fuzzy search to get candidates
+    const scored = await searchCaptions(query);
+    const topCandidates = scored.slice(0, 20).map((c) => ({
+      videoUrl: c.videoUrl,
+      timeLabel: c.timeLabel,
+      seconds: c.seconds,
+      originalText: c.originalText,
+      translatedText: c.translatedText,
+    }));
+
+    if (!topCandidates.length) {
+      aiResultsEl.innerHTML = `<div class="ai-results-header">✨ AI</div><div class="empty-state">No captions in the database to analyze.</div>`;
+      return;
+    }
+
+    // Step 2: Send to Gemini via background worker
+    const response = await chrome.runtime.sendMessage({
+      type: "GEMINI_RERANK",
+      query,
+      candidates: topCandidates,
+      geminiApiKey: apiKey,
+    });
+
+    if (response?.error) {
+      aiResultsEl.innerHTML = `<div class="ai-results-header">✨ AI</div><div class="empty-state">Error: ${escapeHtml(response.error)}</div>`;
+      return;
+    }
+
+    renderAiResults(response?.results || []);
+  } catch (err) {
+    aiResultsEl.innerHTML = `<div class="ai-results-header">✨ AI</div><div class="empty-state">Error: ${escapeHtml(err.message)}</div>`;
+  } finally {
+    askAiBtn.disabled = false;
+    askAiBtn.textContent = "✨ Ask AI";
+  }
+}
+
+askAiBtn?.addEventListener("click", runAiSearch);
 
 // ── Save & broadcast ───────────────────────────────────────────────────────────
 saveBtn.addEventListener("click", () => {

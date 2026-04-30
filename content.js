@@ -64,6 +64,18 @@ function getVideoUrl() {
   return videoId ? `https://www.youtube.com/watch?v=${videoId}` : null;
 }
 
+function getVideoTitle() {
+  // Primary: og:title meta tag (most reliable, set early by YouTube)
+  const ogTitle = document.querySelector('meta[property="og:title"]');
+  if (ogTitle?.content) return ogTitle.content.trim();
+
+  // Fallback 1: the main page <title> element (has " - YouTube" suffix)
+  const pageTitle = document.title;
+  if (pageTitle) return pageTitle.replace(/ - YouTube$/, "").trim();
+
+  return null;
+}
+
 function getCurrentVideoTime() {
   const video = document.querySelector("video.html5-main-video");
   return video ? Math.round(video.currentTime * 100) / 100 : null;
@@ -265,6 +277,26 @@ async function translateCaption(request) {
   }
 
   try {
+    // Check IndexedDB cache first
+    if (videoUrl) {
+      // Round to nearest second — currentTime floats vary slightly between plays
+      const secondsKey = Math.round(currentTime);
+      const dbCacheRes = await chrome.runtime.sendMessage({
+        type: "GET_CACHED_TRANSLATION",
+        payload: { videoUrl, seconds: secondsKey, srcLang, tgtLang }
+      });
+
+      if (dbCacheRes && dbCacheRes.found) {
+        console.log("[TMT] Caption (from DB cache):", { time: timeStr, seconds: secondsKey, original: text, translated: dbCacheRes.translatedText });
+        translationCache.set(cacheKey, dbCacheRes.translatedText);
+        if (translationCache.size > 200) {
+          translationCache.delete(translationCache.keys().next().value);
+        }
+        showOverlay(dbCacheRes.translatedText);
+        return;
+      }
+    }
+
     const response = await chrome.runtime.sendMessage({
       type: "TRANSLATE",
       text,
@@ -328,10 +360,13 @@ async function translateCaption(request) {
           type: "ADD_TO_DB",
           payload: {
             videoUrl,
+            videoTitle: getVideoTitle(),
             originalText: text,
             translatedText,
             timeLabel: timeStr,
-            seconds: currentTime,
+            seconds: Math.round(currentTime), // rounded so cache lookups hit reliably
+            srcLang,
+            tgtLang,
           },
         });
       }
