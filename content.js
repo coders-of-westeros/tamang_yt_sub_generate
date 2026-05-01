@@ -216,6 +216,18 @@ function attachCaptionObserver(player) {
     if (captionText && captionText !== lastCaptionText) {
       lastCaptionText = captionText;
       lastCaptionStartTime = getCurrentVideoTime();
+
+      // ── Immediate Cache Lookup (zero-delay for repeated captions) ──────
+      // Check the in-memory cache synchronously before scheduling any API
+      // work.  If the translation is already known, show it instantly.
+      const cacheKey = `${srcLang}→${tgtLang}:${captionText}`;
+      if (translationCache.has(cacheKey)) {
+        const cached = translationCache.get(cacheKey);
+        console.log("[TMT] Caption (instant cache hit):", { original: captionText, translated: cached });
+        showOverlay(cached);
+        return; // Skip debounce + API entirely
+      }
+
       scheduleTranslation(captionText, getVideoUrl());
     } else if (!captionText) {
       if (lastCaptionStartTime !== null) {
@@ -251,11 +263,28 @@ function getCurrentCaptionText(player) {
 // ─── Translation ──────────────────────────────────────────────────────────────
 function scheduleTranslation(text, videoUrl) {
   clearTimeout(debounceTimer);
+
+  // ── Adaptive Debouncing (based on token-bucket health) ─────────────────
+  // When the bucket is full we can afford to fire quickly (100 ms).
+  // When tokens are scarce we wait longer (500 ms) so the caption text
+  // has more time to stabilise, avoiding wasted API calls.
+  refillRateLimitTokens();
+  let debounceDelay;
+  if (rateLimitTokens >= RATE_LIMIT_MAX_TOKENS) {
+    debounceDelay = 100;  // Bucket full → respond fast
+  } else if (rateLimitTokens >= 2) {
+    debounceDelay = 200;  // Healthy → moderate wait
+  } else if (rateLimitTokens >= 1) {
+    debounceDelay = 350;  // Getting low → let text settle
+  } else {
+    debounceDelay = 500;  // Empty → conserve, wait for full sentence
+  }
+
   debounceTimer = setTimeout(() => {
     const currentTime = getCurrentVideoTime();
     const timeStr = formatTime(currentTime);
     enqueueTranslation(text, videoUrl, currentTime, timeStr);
-  }, 300);
+  }, debounceDelay);
 }
 
 async function translateCaption(request) {
