@@ -1,0 +1,55 @@
+/* ── TMT Subtitle Overlay ───────────────────────────────────────────────────── */
+#tmt-subtitle-overlay {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;       /* Don't block video controls */
+
+  text-align: center;
+  padding: 6px 16px;
+
+  /* Rounded pill-style caption bubble */
+  background: rgba(0, 0, 0, 0.78);
+  border-radius: 6px;
+
+  /* Typography — use a system font that supports Devanagari */
+  font-family: "Noto Sans Devanagari", "Noto Sans", Arial, sans-serif;
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: #ffffff;
+  letter-spacing: 0.01em;
+
+  /* Subtle outline for readability on bright backgrounds */
+  text-shadow:
+    0 1px 3px rgba(0,0,0,0.9),
+    0 0 8px rgba(0,0,0,0.6);
+
+  /* Smooth appearance / disappearance */
+  transition: opacity 0.2s ease;
+
+  /* Prevent text from overflowing for long Tamang/Nepali lines */
+  max-width: 80%;
+  word-wrap: break-word;
+
+  /* Horizontal centering: overridden by JS but acts as a safe fallback */
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+/* Indicator badge shown in top-right corner of the video while active */
+#tmt-indicator {
+  position: fixed;
+  z-index: 9998;
+  top: 10px;
+  right: 14px;
+  background: rgba(255, 60, 60, 0.85);
+  color: #fff;
+  font-family: Arial, sans-serif;
+  font-size: 11px;
+  font-weight: bold;
+  letter-spacing: 0.05em;
+  padding: 3px 8px;
+  border-radius: 4px;
+  pointer-events: none;
+  display: none;
+}

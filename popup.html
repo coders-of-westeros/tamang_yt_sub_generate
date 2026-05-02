@@ -1,0 +1,565 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TMT Subtitle Translator</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+    rel="stylesheet">
+  <style>
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    :root {
+      --bg: #0f0f0f;
+      --surface: #1a1a1a;
+      --surface2: #252525;
+      --border: #333;
+      --accent: #ff4e4e;
+      --accent2: #ff8c42;
+      --text: #f0f0f0;
+      --muted: #888;
+      --success: #4caf7d;
+      --radius: 10px;
+    }
+
+    body {
+      width: 500px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Plus Jakarta Sans', sans-serif;
+      font-size: 14px;
+      padding: 0;
+      overflow: hidden;
+    }
+
+    /* Header */
+    .header {
+      background: linear-gradient(135deg, #1a0a0a 0%, #1a1212 100%);
+      border-bottom: 1px solid var(--border);
+      padding: 16px 18px 14px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .logo {
+      width: 34px;
+      height: 34px;
+      background: linear-gradient(135deg, var(--accent), var(--accent2));
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+      flex-shrink: 0;
+    }
+
+    .header-text h1 {
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .header-text p {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 1px;
+    }
+
+    /* Toggle */
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+    }
+
+    .toggle-label {
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .toggle-sub {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+
+    .switch {
+      position: relative;
+      width: 42px;
+      height: 24px;
+      flex-shrink: 0;
+    }
+
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+
+    .slider {
+      position: absolute;
+      inset: 0;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.2s, border-color 0.2s;
+    }
+
+    .slider::before {
+      content: '';
+      position: absolute;
+      width: 16px;
+      height: 16px;
+      left: 3px;
+      top: 50%;
+      transform: translateY(-50%);
+      background: var(--muted);
+      border-radius: 50%;
+      transition: transform 0.2s, background 0.2s;
+    }
+
+    input:checked+.slider {
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+
+    input:checked+.slider::before {
+      transform: translate(18px, -50%);
+      background: #fff;
+    }
+
+    /* Language selectors */
+    .section {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .section-title {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-bottom: 10px;
+    }
+
+    .lang-grid {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .lang-select {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      padding: 8px 10px;
+      cursor: pointer;
+      width: 100%;
+      appearance: none;
+      -webkit-appearance: none;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23888' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 8px center;
+      padding-right: 24px;
+      transition: border-color 0.15s;
+    }
+
+    .lang-select:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    .lang-select option {
+      background: #1a1a1a;
+    }
+
+    .arrow-icon {
+      color: var(--muted);
+      font-size: 16px;
+      text-align: center;
+    }
+
+    .lang-label {
+      font-size: 10px;
+      color: var(--muted);
+      text-align: center;
+      margin-top: 4px;
+    }
+
+    /* IndexedDB retrieval UI */
+    .stats-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .stat-card {
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 10px;
+    }
+
+    .stat-value {
+      font-size: 16px;
+      font-weight: 700;
+      line-height: 1.1;
+    }
+
+    .stat-label {
+      margin-top: 2px;
+      font-size: 10px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+    }
+
+    .search-row {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .search-input {
+      width: 100%;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12px;
+      padding: 8px 10px;
+    }
+
+    .search-input:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    .search-btn {
+      background: linear-gradient(135deg, var(--accent), var(--accent2));
+      border: none;
+      border-radius: 8px;
+      color: #fff;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 8px 10px;
+      cursor: pointer;
+    }
+
+    .results-list {
+      margin-top: 10px;
+      max-height: 190px;
+      overflow-y: auto;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #121212;
+    }
+
+    .result-item {
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .result-item:last-child {
+      border-bottom: none;
+    }
+
+    .result-video {
+      color: #ffb199;
+      font-size: 11px;
+      margin-bottom: 3px;
+      word-break: break-all;
+    }
+
+    .result-line {
+      font-size: 12px;
+      line-height: 1.35;
+      color: var(--text);
+    }
+
+    .result-meta {
+      margin-top: 4px;
+      font-size: 10px;
+      color: var(--muted);
+    }
+
+    .empty-state {
+      padding: 12px;
+      font-size: 11px;
+      color: var(--muted);
+      text-align: center;
+    }
+
+    /* Status bar */
+    .status-bar {
+      padding: 10px 18px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+    }
+
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--success);
+      flex-shrink: 0;
+      animation: pulse 2s infinite;
+    }
+
+    .status-dot.off {
+      background: var(--muted);
+      animation: none;
+    }
+
+    @keyframes pulse {
+
+      0%,
+      100% {
+        opacity: 1;
+      }
+
+      50% {
+        opacity: 0.4;
+      }
+    }
+
+    /* Save button */
+    .save-btn {
+      display: block;
+      width: calc(100% - 36px);
+      margin: 0 18px 14px;
+      padding: 10px;
+      background: linear-gradient(135deg, var(--accent), var(--accent2));
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      letter-spacing: 0.02em;
+      transition: opacity 0.15s, transform 0.1s;
+    }
+
+    .save-btn:hover {
+      opacity: 0.9;
+    }
+
+    .save-btn:active {
+      transform: scale(0.98);
+    }
+
+    /* Error */
+    .error-msg {
+      font-size: 11px;
+      color: var(--accent);
+      text-align: center;
+      padding: 0 18px 10px;
+      display: none;
+    }
+
+    /* AI Key Input */
+    .api-key-input {
+      width: 100%;
+      background: var(--surface2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 11px;
+      padding: 7px 10px;
+      margin-bottom: 8px;
+    }
+
+    .api-key-input:focus {
+      outline: none;
+      border-color: #a855f7;
+    }
+
+    .api-key-input::placeholder {
+      color: var(--muted);
+    }
+
+    /* Ask AI button */
+    .ai-btn {
+      background: linear-gradient(135deg, #7c3aed, #a855f7);
+      border: none;
+      border-radius: 8px;
+      color: #fff;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 8px 10px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: opacity 0.15s;
+    }
+
+    .ai-btn:hover {
+      opacity: 0.9;
+    }
+
+    .ai-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    /* AI results */
+    .ai-results {
+      margin-top: 10px;
+      border: 1px solid #7c3aed44;
+      border-radius: 8px;
+      background: linear-gradient(135deg, #1a1028, #141420);
+      overflow: hidden;
+    }
+
+    .ai-results-header {
+      padding: 8px 10px;
+      font-size: 11px;
+      font-weight: 700;
+      color: #a855f7;
+      border-bottom: 1px solid #7c3aed33;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .ai-result-item {
+      padding: 9px 10px;
+      border-bottom: 1px solid #7c3aed22;
+    }
+
+    .ai-result-item:last-child {
+      border-bottom: none;
+    }
+
+    .ai-reason {
+      font-size: 11px;
+      color: #c084fc;
+      font-style: italic;
+      margin-top: 4px;
+    }
+  </style>
+</head>
+
+<body>
+
+  <div class="header">
+    <div class="logo">🌐</div>
+    <div class="header-text">
+      <h1>TMT Translator</h1>
+      <p>YouTube Subtitle Overlay</p>
+    </div>
+  </div>
+
+  <!-- Enable / Disable -->
+  <div class="toggle-row">
+    <div>
+      <div class="toggle-label">Translation Active</div>
+      <div class="toggle-sub">Overlay translated subtitles</div>
+    </div>
+    <label class="switch">
+      <input type="checkbox" id="enableToggle" checked />
+      <span class="slider"></span>
+    </label>
+  </div>
+
+  <!-- Language selection -->
+  <div class="section">
+    <div class="section-title">Language Pair</div>
+    <div class="lang-grid">
+      <div>
+        <select class="lang-select" id="srcLang">
+          <option value="en">English</option>
+          <option value="ne">Nepali</option>
+          <option value="tmg">Tamang</option>
+        </select>
+        <div class="lang-label">SOURCE (video)</div>
+      </div>
+      <div class="arrow-icon">→</div>
+      <div>
+        <select class="lang-select" id="tgtLang">
+          <option value="ne" selected>Nepali</option>
+          <option value="en">English</option>
+          <option value="tmg">Tamang</option>
+        </select>
+        <div class="lang-label">TARGET (overlay)</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- IndexedDB stats -->
+  <!-- <div class="section">
+    <div class="section-title">Caption Store</div>
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-value" id="captionCount">0</div>
+        <div class="stat-label">Captions</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-value" id="videoCount">0</div>
+        <div class="stat-label">Videos</div>
+      </div>
+    </div>
+  </div> -->
+
+  <!-- API Keys -->
+  <div class="section">
+    <div class="section-title">API Keys</div>
+    <input type="password" id="tmtApiKey" class="api-key-input" placeholder="TMT API key (required for translation)" />
+    <input type="password" id="groqApiKey" class="api-key-input" placeholder="Groq API key (optional, for AI search)" />
+  </div>
+
+  <!-- IndexedDB retrieval/search -->
+  <div class="section">
+    <div class="section-title">Search Saved Captions</div>
+    <div class="search-row" style="grid-template-columns: 1fr auto auto;">
+      <input type="text" id="searchInput" class="search-input"
+        placeholder="Find words in original or translated captions" />
+      <button id="searchBtn" class="search-btn">Search</button>
+      <button id="askAiBtn" class="ai-btn">✨ Ask AI</button>
+    </div>
+    <div id="searchResults" class="results-list">
+      <div class="empty-state">Type a query to retrieve captions from IndexedDB.</div>
+    </div>
+    <div id="aiResults" class="ai-results" style="display: none;"></div>
+  </div>
+
+  <!-- Status -->
+  <div class="status-bar">
+    <div class="status-dot" id="statusDot"></div>
+    <span id="statusText">Ready — open a YouTube video</span>
+  </div>
+
+  <p class="error-msg" id="errorMsg">Source and target cannot be the same!</p>
+
+  <button class="save-btn" id="saveBtn">Apply Settings</button>
+
+  <script type="module" src="popup.js"></script>
+</body>
+
+</html>
