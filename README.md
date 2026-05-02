@@ -24,6 +24,7 @@ Follow these steps to install the executable / deployable build on your local ma
    - **Target language** — the language you want to translate to.
 4. Click **Apply Settings**.
 5. The translated subtitles will now appear seamlessly as a dark overlay above YouTube's native caption bar.
+6. Paste the API of TMT and Groq.
 
 ### 3. Exploring the AI Search Feature
 1. Open the extension popup.
