@@ -13,6 +13,7 @@
 const DB_NAME = "tmt_captions";
 const DB_VERSION = 2; // bumped: compound index now includes srcLang + tgtLang
 const STORE = "captions";
+const TMT_LOCAL_API = 'http://localhost:5000/tmtapi'
 
 let _db = null;
 
