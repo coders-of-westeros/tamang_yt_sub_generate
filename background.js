@@ -45,11 +45,14 @@ function openDB() {
         store.createIndex(
           "videoUrl_seconds_langs",
           ["videoUrl", "seconds", "srcLang", "tgtLang"],
-          { unique: true }
+          { unique: true },
         );
       }
     };
-    req.onsuccess = (e) => { _db = e.target.result; resolve(_db); };
+    req.onsuccess = (e) => {
+      _db = e.target.result;
+      resolve(_db);
+    };
     req.onerror = (e) => reject(e.target.error);
   });
 }
@@ -100,16 +103,23 @@ async function getAllCaptions() {
 
 async function searchCaptions(query) {
   const all = await getAllCaptions();
-  const terms = query.toLowerCase().split(/\s+/).filter((t) => t.length > 1);
+  const terms = query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((t) => t.length > 1);
   if (!terms.length) return [];
 
   const scored = all
     .map((rec) => {
-      const haystack = `${rec.originalText} ${rec.translatedText}`.toLowerCase();
+      const haystack =
+        `${rec.originalText} ${rec.translatedText}`.toLowerCase();
       let score = 0;
       for (const term of terms) {
         let pos = 0;
-        while ((pos = haystack.indexOf(term, pos)) !== -1) { score++; pos += term.length; }
+        while ((pos = haystack.indexOf(term, pos)) !== -1) {
+          score++;
+          pos += term.length;
+        }
       }
       return { ...rec, score };
     })
@@ -123,7 +133,12 @@ function groupByVideo(scoredRecords, topN = 3) {
   const map = new Map();
   for (const rec of scoredRecords) {
     if (!map.has(rec.videoUrl)) {
-      map.set(rec.videoUrl, { videoUrl: rec.videoUrl, totalScore: 0, bestMatch: rec, allMatches: [] });
+      map.set(rec.videoUrl, {
+        videoUrl: rec.videoUrl,
+        totalScore: 0,
+        bestMatch: rec,
+        allMatches: [],
+      });
     }
     const entry = map.get(rec.videoUrl);
     entry.totalScore += rec.score;
@@ -158,7 +173,6 @@ chrome.runtime.onInstalled.addListener(() => {
 // the same extension can cause the second one to silently swallow messages or
 // return false when the first listener matched and did not call sendResponse.
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-
   // ── TRANSLATE ──────────────────────────────────────────────────────────────
   if (msg.type === "TRANSLATE") {
     const text = (msg.text || "").trim();
@@ -170,7 +184,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     chrome.storage.sync.get(["tmtApiKey"], (data) => {
       const apiKey = data.tmtApiKey;
       if (!apiKey) {
-        sendResponse({ message_type: "FAIL", message: "Missing TMT API Key. Please add it in the extension popup." });
+        sendResponse({
+          message_type: "FAIL",
+          message: "Missing TMT API Key. Please add it in the extension popup.",
+        });
         return;
       }
 
@@ -180,18 +197,27 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
           "Content-Type": "application/json",
           Authorization: `Bearer ${apiKey}`,
         },
-        body: JSON.stringify({ text, src_lang: msg.srcLang, tgt_lang: msg.tgtLang }),
+        body: JSON.stringify({
+          text,
+          src_lang: msg.srcLang,
+          tgt_lang: msg.tgtLang,
+        }),
       })
         .then(async (res) => {
           const contentType = res.headers.get("content-type") || "";
           const retryAfterHeader = res.headers.get("retry-after");
-          const retryAfterMs = retryAfterHeader && !Number.isNaN(Number(retryAfterHeader))
-            ? Number(retryAfterHeader) * 1000
-            : null;
+          const retryAfterMs =
+            retryAfterHeader && !Number.isNaN(Number(retryAfterHeader))
+              ? Number(retryAfterHeader) * 1000
+              : null;
 
           if (!contentType.includes("application/json")) {
             const body = await res.text();
-            console.warn("[TMT BG] Non-JSON response:", res.status, body.slice(0, 150));
+            console.warn(
+              "[TMT BG] Non-JSON response:",
+              res.status,
+              body.slice(0, 150),
+            );
             return {
               message_type: "FAIL",
               message: `Server error (HTTP ${res.status})`,
@@ -222,7 +248,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     getCachedTranslation(videoUrl, seconds, srcLang, tgtLang)
       .then((record) => {
         if (record) {
-          console.log("[TMT BG] Cache HIT for", videoUrl, "@", seconds, `[${srcLang}→${tgtLang}]`);
+          console.log(
+            "[TMT BG] Cache HIT for",
+            videoUrl,
+            "@",
+            seconds,
+            `[${srcLang}→${tgtLang}]`,
+          );
           sendResponse({ found: true, translatedText: record.translatedText });
         } else {
           sendResponse({ found: false });
@@ -237,10 +269,29 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   // ── ADD_TO_DB ──────────────────────────────────────────────────────────────
   if (msg.type === "ADD_TO_DB") {
-    const { videoUrl, videoTitle, originalText, translatedText, timeLabel, seconds, srcLang, tgtLang } = msg.payload;
-    addCaption({ videoUrl, videoTitle, originalText, translatedText, timeLabel, seconds, srcLang, tgtLang })
+    const {
+      videoUrl,
+      videoTitle,
+      originalText,
+      translatedText,
+      timeLabel,
+      seconds,
+      srcLang,
+      tgtLang,
+    } = msg.payload;
+    addCaption({
+      videoUrl,
+      videoTitle,
+      originalText,
+      translatedText,
+      timeLabel,
+      seconds,
+      srcLang,
+      tgtLang,
+    })
       .then((id) => {
-        if (id !== null) console.log("[TMT BG] Saved caption id:", id, "@", timeLabel);
+        if (id !== null)
+          console.log("[TMT BG] Saved caption id:", id, "@", timeLabel);
         sendResponse({ message_type: "SUCCESS" });
       })
       .catch((err) => {
@@ -290,7 +341,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
     // Build a compact numbered list of candidates for the prompt
     const candidateList = candidates
-      .map((c, i) => `[${i}] (${c.timeLabel} | ${c.videoUrl}) EN: "${c.originalText}" → TR: "${c.translatedText}"`)
+      .map(
+        (c, i) =>
+          `[${i}] (${c.timeLabel} | ${c.videoUrl}) EN: "${c.originalText}" → TR: "${c.translatedText}"`,
+      )
       .join("\n");
 
     const systemPrompt = `You are an expert video content search assistant. The user has a library of translated YouTube captions stored locally. They searched for something and the local fuzzy search returned a list of candidate captions. Your job is to pick the 2 captions that BEST match the user's intent.
@@ -316,7 +370,7 @@ Return the 2 best matches as JSON.`;
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "Authorization": `Bearer ${groqApiKey}`,
+        Authorization: `Bearer ${groqApiKey}`,
       },
       body: JSON.stringify({
         model: "llama-3.3-70b-versatile",
@@ -332,7 +386,11 @@ Return the 2 best matches as JSON.`;
       .then(async (res) => {
         if (!res.ok) {
           const errText = await res.text();
-          console.error("[TMT BG] Groq API error:", res.status, errText.slice(0, 300));
+          console.error(
+            "[TMT BG] Groq API error:",
+            res.status,
+            errText.slice(0, 300),
+          );
           return { error: `Groq API error (HTTP ${res.status})` };
         }
         const data = await res.json();
@@ -348,7 +406,11 @@ Return the 2 best matches as JSON.`;
             }));
           return { results };
         } catch (parseErr) {
-          console.error("[TMT BG] Groq JSON parse error:", parseErr, rawText.slice(0, 200));
+          console.error(
+            "[TMT BG] Groq JSON parse error:",
+            parseErr,
+            rawText.slice(0, 200),
+          );
           return { error: "Failed to parse Groq response." };
         }
       })
