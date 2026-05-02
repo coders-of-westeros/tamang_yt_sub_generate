@@ -527,10 +527,16 @@
     </div>
   </div> -->
 
+  <!-- API Keys -->
+  <div class="section">
+    <div class="section-title">API Keys</div>
+    <input type="password" id="tmtApiKey" class="api-key-input" placeholder="TMT API key (required for translation)" />
+    <input type="password" id="groqApiKey" class="api-key-input" placeholder="Groq API key (optional, for AI search)" />
+  </div>
+
   <!-- IndexedDB retrieval/search -->
   <div class="section">
     <div class="section-title">Search Saved Captions</div>
-    <input type="password" id="geminiApiKey" class="api-key-input" placeholder="Gemini API key (for AI search)" />
     <div class="search-row" style="grid-template-columns: 1fr auto auto;">
       <input type="text" id="searchInput" class="search-input"
         placeholder="Find words in original or translated captions" />

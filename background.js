@@ -146,7 +146,6 @@ function groupByVideo(scoredRecords, topN = 3) {
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 const TMT_API_URL = "https://tmt.ilprl.ku.edu.np/lang-translate";
-const TMT_API_KEY = "team_83d04ec49acc0584";
 
 // ─── Install hook ─────────────────────────────────────────────────────────────
 chrome.runtime.onInstalled.addListener(() => {
@@ -168,43 +167,51 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       return true;
     }
 
-    fetch(TMT_API_URL, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${TMT_API_KEY}`,
-      },
-      body: JSON.stringify({ text, src_lang: msg.srcLang, tgt_lang: msg.tgtLang }),
-    })
-      .then(async (res) => {
-        const contentType = res.headers.get("content-type") || "";
-        const retryAfterHeader = res.headers.get("retry-after");
-        const retryAfterMs = retryAfterHeader && !Number.isNaN(Number(retryAfterHeader))
-          ? Number(retryAfterHeader) * 1000
-          : null;
+    chrome.storage.sync.get(["tmtApiKey"], (data) => {
+      const apiKey = data.tmtApiKey;
+      if (!apiKey) {
+        sendResponse({ message_type: "FAIL", message: "Missing TMT API Key. Please add it in the extension popup." });
+        return;
+      }
 
-        if (!contentType.includes("application/json")) {
-          const body = await res.text();
-          console.warn("[TMT BG] Non-JSON response:", res.status, body.slice(0, 150));
+      fetch(TMT_API_URL, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({ text, src_lang: msg.srcLang, tgt_lang: msg.tgtLang }),
+      })
+        .then(async (res) => {
+          const contentType = res.headers.get("content-type") || "";
+          const retryAfterHeader = res.headers.get("retry-after");
+          const retryAfterMs = retryAfterHeader && !Number.isNaN(Number(retryAfterHeader))
+            ? Number(retryAfterHeader) * 1000
+            : null;
+
+          if (!contentType.includes("application/json")) {
+            const body = await res.text();
+            console.warn("[TMT BG] Non-JSON response:", res.status, body.slice(0, 150));
+            return {
+              message_type: "FAIL",
+              message: `Server error (HTTP ${res.status})`,
+              httpStatus: res.status,
+              retryAfterMs,
+            };
+          }
+          const data = await res.json();
           return {
-            message_type: "FAIL",
-            message: `Server error (HTTP ${res.status})`,
+            ...data,
             httpStatus: res.status,
             retryAfterMs,
           };
-        }
-        const data = await res.json();
-        return {
-          ...data,
-          httpStatus: res.status,
-          retryAfterMs,
-        };
-      })
-      .then((data) => sendResponse(data))
-      .catch((err) => {
-        console.error("[TMT BG] Fetch error:", err);
-        sendResponse({ message_type: "FAIL", message: err.message });
-      });
+        })
+        .then((data) => sendResponse(data))
+        .catch((err) => {
+          console.error("[TMT BG] Fetch error:", err);
+          sendResponse({ message_type: "FAIL", message: err.message });
+        });
+    });
 
     return true; // keep channel open
   }
@@ -270,14 +277,14 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
 
-  // ── GEMINI_RERANK ─────────────────────────────────────────────────────────
-  // Uses Gemini to semantically re-rank search results.
-  // Expects: { query, candidates: [{videoUrl, timeLabel, seconds, originalText, translatedText}], geminiApiKey }
-  if (msg.type === "GEMINI_RERANK") {
-    const { query, candidates, geminiApiKey } = msg;
+  // ── GROQ_RERANK ──────────────────────────────────────────────────────────
+  // Uses Groq (OpenAI-compatible) to semantically re-rank search results.
+  // Expects: { query, candidates: [{videoUrl, timeLabel, seconds, originalText, translatedText}], groqApiKey }
+  if (msg.type === "GROQ_RERANK") {
+    const { query, candidates, groqApiKey } = msg;
 
-    if (!geminiApiKey) {
-      sendResponse({ error: "No Gemini API key configured." });
+    if (!groqApiKey) {
+      sendResponse({ error: "No Groq API key configured." });
       return true;
     }
 
@@ -303,29 +310,33 @@ ${candidateList}
 
 Return the 2 best matches as JSON.`;
 
-    const GEMINI_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${geminiApiKey}`;
+    const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 
-    fetch(GEMINI_URL, {
+    fetch(GROQ_URL, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${groqApiKey}`,
+      },
       body: JSON.stringify({
-        system_instruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ parts: [{ text: userPrompt }] }],
-        generationConfig: {
-          temperature: 0.1,
-          maxOutputTokens: 512,
-          responseMimeType: "application/json",
-        },
+        model: "llama-3.3-70b-versatile",
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt },
+        ],
+        temperature: 0.1,
+        max_tokens: 512,
+        response_format: { type: "json_object" },
       }),
     })
       .then(async (res) => {
         if (!res.ok) {
           const errText = await res.text();
-          console.error("[TMT BG] Gemini API error:", res.status, errText.slice(0, 300));
-          return { error: `Gemini API error (HTTP ${res.status})` };
+          console.error("[TMT BG] Groq API error:", res.status, errText.slice(0, 300));
+          return { error: `Groq API error (HTTP ${res.status})` };
         }
         const data = await res.json();
-        const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+        const rawText = data?.choices?.[0]?.message?.content || "";
         try {
           const parsed = JSON.parse(rawText);
           // Map indices back to full caption objects
@@ -337,13 +348,13 @@ Return the 2 best matches as JSON.`;
             }));
           return { results };
         } catch (parseErr) {
-          console.error("[TMT BG] Gemini JSON parse error:", parseErr, rawText.slice(0, 200));
-          return { error: "Failed to parse Gemini response." };
+          console.error("[TMT BG] Groq JSON parse error:", parseErr, rawText.slice(0, 200));
+          return { error: "Failed to parse Groq response." };
         }
       })
       .then((result) => sendResponse(result))
       .catch((err) => {
-        console.error("[TMT BG] Gemini fetch error:", err);
+        console.error("[TMT BG] Groq fetch error:", err);
         sendResponse({ error: err.message });
       });
 

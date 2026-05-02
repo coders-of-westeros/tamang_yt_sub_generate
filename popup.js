@@ -18,21 +18,26 @@ const searchBtn = document.getElementById("searchBtn");
 const searchResults = document.getElementById("searchResults");
 const askAiBtn = document.getElementById("askAiBtn");
 const aiResultsEl = document.getElementById("aiResults");
-const geminiApiKeyInput = document.getElementById("geminiApiKey");
+const groqApiKeyInput = document.getElementById("groqApiKey");
+const tmtApiKeyInput = document.getElementById("tmtApiKey");
 
 // ── Load saved settings ────────────────────────────────────────────────────────
-chrome.storage.sync.get(["isEnabled", "srcLang", "tgtLang", "geminiApiKey"], (data) => {
+chrome.storage.sync.get(["isEnabled", "srcLang", "tgtLang", "groqApiKey", "tmtApiKey"], (data) => {
   enableToggle.checked = data.isEnabled !== false;
   if (data.srcLang) srcLangEl.value = data.srcLang;
   if (data.tgtLang) tgtLangEl.value = data.tgtLang;
-  if (data.geminiApiKey) geminiApiKeyInput.value = data.geminiApiKey;
+  if (data.groqApiKey) groqApiKeyInput.value = data.groqApiKey;
+  if (data.tmtApiKey) tmtApiKeyInput.value = data.tmtApiKey;
   updateStatus();
   loadStats();
 });
 
 // Auto-save the API key on blur
-geminiApiKeyInput?.addEventListener("change", () => {
-  chrome.storage.sync.set({ geminiApiKey: geminiApiKeyInput.value.trim() });
+groqApiKeyInput?.addEventListener("change", () => {
+  chrome.storage.sync.set({ groqApiKey: groqApiKeyInput.value.trim() });
+});
+tmtApiKeyInput?.addEventListener("change", () => {
+  chrome.storage.sync.set({ tmtApiKey: tmtApiKeyInput.value.trim() });
 });
 
 function escapeHtml(text = "") {
@@ -181,10 +186,10 @@ async function runAiSearch() {
     return;
   }
 
-  const apiKey = geminiApiKeyInput?.value?.trim();
+  const apiKey = groqApiKeyInput?.value?.trim();
   if (!apiKey) {
     aiResultsEl.style.display = "block";
-    aiResultsEl.innerHTML = `<div class="ai-results-header">✨ AI</div><div class="empty-state">Please enter your Gemini API key above.</div>`;
+    aiResultsEl.innerHTML = `<div class="ai-results-header">✨ AI</div><div class="empty-state">Please enter your Groq API key above.</div>`;
     return;
   }
 
@@ -192,7 +197,7 @@ async function runAiSearch() {
   askAiBtn.disabled = true;
   askAiBtn.textContent = "⏳ Thinking…";
   aiResultsEl.style.display = "block";
-  aiResultsEl.innerHTML = `<div class="ai-results-header">✨ AI</div><div class="empty-state">Searching locally & asking Gemini…</div>`;
+  aiResultsEl.innerHTML = `<div class="ai-results-header">✨ AI</div><div class="empty-state">Searching locally & asking Groq…</div>`;
 
   try {
     // Step 1: Local fuzzy search to get candidates
@@ -210,12 +215,12 @@ async function runAiSearch() {
       return;
     }
 
-    // Step 2: Send to Gemini via background worker
+    // Step 2: Send to Groq via background worker
     const response = await chrome.runtime.sendMessage({
-      type: "GEMINI_RERANK",
+      type: "GROQ_RERANK",
       query,
       candidates: topCandidates,
-      geminiApiKey: apiKey,
+      groqApiKey: apiKey,
     });
 
     if (response?.error) {
